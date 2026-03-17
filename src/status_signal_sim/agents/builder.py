@@ -15,6 +15,7 @@ from concordia.contrib.components.game_master.marketplace import (
 )
 from concordia.language_model.language_model import LanguageModel
 from concordia.prefabs.entity.basic import Entity
+from concordia.prefabs.entity.conversational import Entity as ConversationalEntity
 
 from ..config.personas import Persona
 
@@ -183,3 +184,58 @@ def build_producer_entities(
         market_agents.append(mkt)
 
     return entities, banks, market_agents
+
+
+# ---------------------------------------------------------------------------
+# Conversation Entity helpers (Phase 3: social interaction / date conversations)
+# ---------------------------------------------------------------------------
+
+def build_conversation_entity(
+    model: LanguageModel,
+    memory_bank: AssociativeMemoryBank,
+    persona: Persona,
+) -> EntityAgentWithLogging:
+    """Create a conversational entity for date conversations.
+
+    This entity shares the same memory bank as the consumer's market entity,
+    enabling the dual-entity strategy where market experiences inform
+    conversations and vice versa.
+
+    Args:
+        model: The language model used for cognition.
+        memory_bank: The EXISTING memory bank (shared with market entity).
+        persona: The persona configuration.
+
+    Returns:
+        A conversational EntityAgentWithLogging.
+    """
+    prefab = ConversationalEntity(
+        params={
+            "name": persona.name,
+        },
+    )
+    return prefab.build(model=model, memory_bank=memory_bank)
+
+
+def build_conversation_entities(
+    model: LanguageModel,
+    memory_banks: Sequence[AssociativeMemoryBank],
+    personas: Sequence[Persona],
+) -> list[EntityAgentWithLogging]:
+    """Build conversational entities for all personas.
+
+    Each conversation entity shares its memory bank with the corresponding
+    market entity, implementing the dual-entity strategy.
+
+    Args:
+        model: The language model used for cognition.
+        memory_banks: Existing memory banks from build_consumers().
+        personas: Persona configurations (same order as memory_banks).
+
+    Returns:
+        List of conversational EntityAgentWithLogging instances.
+    """
+    return [
+        build_conversation_entity(model, bank, persona)
+        for bank, persona in zip(memory_banks, personas)
+    ]
