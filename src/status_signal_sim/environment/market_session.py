@@ -159,6 +159,7 @@ def run_market_session(
     market_type: str = "clearing_house",
     embedder=None,
     verbose: bool = True,
+    replenish_producers: bool = False,
 ) -> MarketSessionResult:
     """Run *n_rounds* of marketplace trading.
 
@@ -185,6 +186,12 @@ def run_market_session(
         where memory retrieval quality is not critical).
     verbose:
         Passed through to ``Sequential.run_loop`` for console output.
+    replenish_producers:
+        If *True*, reset producer inventories in the returned agents back
+        to their original levels (from *marketplace_agents*).  Consumer
+        inventories and all cash balances are left as-is.  This is needed
+        for multi-day simulations where the paper runs fresh marketplace
+        sessions each day while producers restock between days.
 
     Returns
     -------
@@ -202,6 +209,14 @@ def run_market_session(
     # Deep-copy marketplace agents so the caller's originals are untouched.
     mp_agents = [copy.deepcopy(a) for a in marketplace_agents]
     goods_copy = [copy.deepcopy(g) for g in goods]
+
+    # Snapshot original producer inventories for replenishment.
+    if replenish_producers:
+        _original_producer_inventories: dict[str, dict[str, int]] = {
+            a.name: copy.deepcopy(a.inventory)
+            for a in mp_agents
+            if a.role == "producer"
+        }
 
     # -- Create the MarketPlace component ------------------------------------
     marketplace = MarketPlace(
@@ -257,6 +272,14 @@ def run_market_session(
         MarketplaceAgent(**agent_data)
         for agent_data in mp_state["agents"].values()
     ]
+
+    # -- Optionally replenish producer inventories for next day --------------
+    if replenish_producers:
+        for agent in final_agents:
+            if agent.role == "producer" and agent.name in _original_producer_inventories:
+                agent.inventory = copy.deepcopy(
+                    _original_producer_inventories[agent.name]
+                )
 
     return MarketSessionResult(
         trade_history=list(marketplace.trade_history),
