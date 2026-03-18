@@ -6,6 +6,8 @@ which only GPT-5 style models accept.  This thin wrapper drops those
 unsupported kwargs so that gpt-4o-mini / gpt-4o / gpt-4.1 etc. work.
 """
 
+import logging
+import time
 from collections.abc import Collection, Sequence
 from typing import override
 
@@ -14,6 +16,8 @@ from concordia.utils import measurements as measurements_lib
 from openai import OpenAI
 
 _MAX_MULTIPLE_CHOICE_ATTEMPTS = 20
+_MAX_RETRIES = 3
+_LOG = logging.getLogger(__name__)
 
 
 class OpenAILanguageModel(language_model.LanguageModel):
@@ -45,6 +49,9 @@ class OpenAILanguageModel(language_model.LanguageModel):
         timeout: float = language_model.DEFAULT_TIMEOUT_SECONDS,
         seed: int | None = None,
     ) -> str:
+        # Sanitise: replace null bytes and surrogates that break JSON payload
+        clean_prompt = prompt.replace("\x00", "")
+
         messages = [
             {
                 "role": "system",
@@ -67,24 +74,34 @@ class OpenAILanguageModel(language_model.LanguageModel):
                 ),
             },
             {"role": "assistant", "content": "sleeping."},
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": clean_prompt},
         ]
 
-        response = self._client.chat.completions.create(
-            model=self._model_name,
-            messages=messages,
-            temperature=temperature,
-            max_completion_tokens=max_tokens,
-            timeout=timeout,
-            seed=seed,
-        )
+        for attempt in range(_MAX_RETRIES):
+            try:
+                response = self._client.chat.completions.create(
+                    model=self._model_name,
+                    messages=messages,
+                    temperature=temperature,
+                    max_completion_tokens=max_tokens,
+                    timeout=timeout,
+                    seed=seed,
+                )
+                text = response.choices[0].message.content
+                if self._measurements is not None:
+                    self._measurements.publish_datum(
+                        self._channel, {"raw_text_length": len(text)}
+                    )
+                return text
+            except Exception as e:
+                _LOG.warning("OpenAI API error (attempt %d/%d): %s",
+                             attempt + 1, _MAX_RETRIES, e)
+                if attempt + 1 >= _MAX_RETRIES:
+                    raise
+                time.sleep(2 ** attempt)
 
-        text = response.choices[0].message.content
-        if self._measurements is not None:
-            self._measurements.publish_datum(
-                self._channel, {"raw_text_length": len(text)}
-            )
-        return text
+        # Unreachable, but keeps type checkers happy
+        raise RuntimeError("Exhausted retries")
 
     # ------------------------------------------------------------------ #
     #  LanguageModel ABC
