@@ -12,12 +12,11 @@ from concordia.language_model.language_model import LanguageModel
 
 
 def create_model(api_type: str, model_name: str) -> LanguageModel:
-    """Create an LLM adapter via concordia's language_model_setup.
+    """Create an LLM adapter.
 
     Args:
-        api_type: Backend identifier recognised by concordia
-            (e.g. "ollama", "openai", "gemini").  Use "none" for a
-            no-op debug model.
+        api_type: Backend identifier (e.g. "ollama", "openai", "gemini").
+            Use "none" for a no-op debug model.
         model_name: Model name passed to the backend.
 
     Returns:
@@ -27,6 +26,19 @@ def create_model(api_type: str, model_name: str) -> LanguageModel:
         from concordia.language_model.no_language_model import NoLanguageModel
 
         return NoLanguageModel()
+
+    if api_type == "openai":
+        import os
+
+        from dotenv import load_dotenv
+
+        from status_signal_sim.config.openai_model import OpenAILanguageModel
+
+        load_dotenv()
+        return OpenAILanguageModel(
+            model_name=model_name,
+            api_key=os.getenv("OPENAI_API_KEY"),
+        )
 
     from concordia.contrib.language_models import language_model_setup
 

@@ -1,7 +1,8 @@
 """Orchestrate N rounds of marketplace trading.
 
 Builds a Concordia GameMaster wired with the MarketPlace component,
-then drives trading through the Sequential engine.
+then drives trading through the Simultaneous engine (all entities
+bid/ask at once, then a single resolve clears the market per round).
 
 Usage
 -----
@@ -31,7 +32,7 @@ from concordia.contrib.components.game_master.marketplace import (
     MarketPlace,
     MarketplaceAgent,
 )
-from concordia.environment.engines import sequential
+from concordia.environment.engines import simultaneous
 from concordia.language_model import language_model
 
 
@@ -57,7 +58,7 @@ class MarketSessionResult:
 
 
 # ---------------------------------------------------------------------------
-# GM construction (mirrors the marketplace prefab pattern)
+# GM construction (follows the marketplace prefab pattern)
 # ---------------------------------------------------------------------------
 
 def _get_class_name(obj: object) -> str:
@@ -73,11 +74,9 @@ def _build_marketplace_gm(
 ) -> entity_agent_with_logging.EntityAgentWithLogging:
     """Assemble a GameMaster entity wired to the MarketPlace component.
 
-    This follows the same wiring pattern used by the marketplace GM prefab
-    (``concordia.prefabs.game_master.marketplace.GameMaster.build``).  The
-    MarketPlace component is registered in the slots for MAKE_OBSERVATION,
-    NEXT_ACTION_SPEC, and RESOLVE so the ``SwitchAct`` component delegates
-    those output-types directly to it.
+    Uses the same wiring as ``concordia.prefabs.game_master.marketplace``:
+    - ``NextActingAllEntities`` for NEXT_ACTING (returns all players)
+    - ``MarketPlace`` for MAKE_OBSERVATION, NEXT_ACTION_SPEC, RESOLVE
     """
     name = "MarketplaceGM"
 
@@ -88,19 +87,22 @@ def _build_marketplace_gm(
         player_characters=player_names,
     )
     observation_to_memory = actor_components.observation.ObservationToMemory()
+    observation_component_key = (
+        actor_components.observation.DEFAULT_OBSERVATION_COMPONENT_KEY
+    )
     observation = actor_components.observation.LastNObservations(
         history_length=100,
     )
     display_events = gm_components.event_resolution.DisplayEvents(model=model)
     terminator = gm_components.terminate.Terminate()
 
-    # -- Assemble component map -----------------------------------------------
-    # The MarketPlace component handles all four GM output types:
-    #   MAKE_OBSERVATION, NEXT_ACTING, NEXT_ACTION_SPEC, RESOLVE
-    # Its _handle_next_acting() returns one agent at a time (round-robin).
-    observation_component_key = (
-        actor_components.observation.DEFAULT_OBSERVATION_COMPONENT_KEY
+    # NextActingAllEntities returns ALL player names comma-separated,
+    # which the Simultaneous engine splits to let all act in parallel.
+    next_actor = gm_components.next_acting.NextActingAllEntities(
+        player_names=player_names,
     )
+
+    # -- Assemble component map -----------------------------------------------
     display_events_key = "display_events"
     terminator_key = gm_components.terminate.DEFAULT_TERMINATE_COMPONENT_KEY
 
@@ -115,12 +117,13 @@ def _build_marketplace_gm(
         actor_components.memory.DEFAULT_MEMORY_COMPONENT_KEY: (
             actor_components.memory.AssociativeMemory(memory_bank=memory_bank)
         ),
-        # MarketPlace fills all four experiment-component slots
+        # MarketPlace handles observation, action spec, and resolution
         gm_components.make_observation.DEFAULT_MAKE_OBSERVATION_COMPONENT_KEY: (
             marketplace_component
         ),
+        # NextActingAllEntities for NEXT_ACTING
         gm_components.next_acting.DEFAULT_NEXT_ACTING_COMPONENT_KEY: (
-            marketplace_component
+            next_actor
         ),
         gm_components.next_acting.DEFAULT_NEXT_ACTION_SPEC_COMPONENT_KEY: (
             marketplace_component
@@ -185,7 +188,7 @@ def run_market_session(
         trivial zero-vector embedder is used (sufficient for Phase 1
         where memory retrieval quality is not critical).
     verbose:
-        Passed through to ``Sequential.run_loop`` for console output.
+        Passed through to ``Simultaneous.run_loop`` for console output.
     replenish_producers:
         If *True*, reset producer inventories in the returned agents back
         to their original levels (from *marketplace_agents*).  Consumer
@@ -219,11 +222,15 @@ def run_market_session(
         }
 
     # -- Create the MarketPlace component ------------------------------------
+    observation_component_key = (
+        actor_components.observation.DEFAULT_OBSERVATION_COMPONENT_KEY
+    )
     marketplace = MarketPlace(
         acting_player_names=player_names,
         agents=mp_agents,
         goods=goods_copy,
         market_type=market_type,
+        components=(observation_component_key,),
     )
 
     # -- Build the GM --------------------------------------------------------
@@ -240,21 +247,12 @@ def run_market_session(
     )
 
     # -- Compute max_steps ---------------------------------------------------
-    # The Sequential engine loop runs one step per entity-action.
-    # In each step the engine:
-    #   1. Makes observations for all entities
-    #   2. Asks the GM who acts next (NextActingAllEntities returns them all
-    #      but the Sequential engine picks one via next_acting)
-    #   3. The chosen entity acts
-    #   4. The GM resolves the action
-    #
-    # The MarketPlace._handle_next_acting cycles through players one at a
-    # time.  After all players have acted, _resolve clears the market for
-    # that round.  So each round needs len(entities) steps.
-    max_steps = n_rounds * len(entities)
+    # The Simultaneous engine processes one step per round: all entities
+    # act in parallel, then the GM resolves once.  So max_steps == n_rounds.
+    max_steps = n_rounds
 
     # -- Run the simulation --------------------------------------------------
-    engine = sequential.Sequential()
+    engine = simultaneous.Simultaneous()
     log: list[dict[str, Any]] = []
     engine.run_loop(
         game_masters=[game_master],
