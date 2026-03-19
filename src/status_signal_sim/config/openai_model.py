@@ -49,8 +49,17 @@ class OpenAILanguageModel(language_model.LanguageModel):
         timeout: float = language_model.DEFAULT_TIMEOUT_SECONDS,
         seed: int | None = None,
     ) -> str:
-        # Sanitise: replace null bytes and surrogates that break JSON payload
+        # Sanitise: remove null bytes / surrogates and truncate to stay
+        # within model context.  gpt-4o-mini supports 128k tokens (~400k
+        # chars).  We cap at 300k chars to leave room for response.
         clean_prompt = prompt.replace("\x00", "")
+        _MAX_PROMPT_CHARS = 300_000
+        if len(clean_prompt) > _MAX_PROMPT_CHARS:
+            _LOG.warning(
+                "Truncating prompt from %d to %d chars",
+                len(clean_prompt), _MAX_PROMPT_CHARS,
+            )
+            clean_prompt = clean_prompt[-_MAX_PROMPT_CHARS:]
 
         messages = [
             {
@@ -98,6 +107,12 @@ class OpenAILanguageModel(language_model.LanguageModel):
                              attempt + 1, _MAX_RETRIES, e)
                 if attempt + 1 >= _MAX_RETRIES:
                     raise
+                # On 400 errors (bad JSON payload), aggressively trim prompt
+                if "400" in str(e) and len(messages[-1]["content"]) > 50_000:
+                    trimmed = messages[-1]["content"][-100_000:]
+                    messages[-1]["content"] = trimmed
+                    _LOG.warning("Trimmed prompt to %d chars for retry",
+                                 len(trimmed))
                 time.sleep(2 ** attempt)
 
         # Unreachable, but keeps type checkers happy
