@@ -15,5 +15,5 @@ wheels/
 # PDFs
 *.pdf
 
-# Output data
+# Output data (raw, large)
 output/
