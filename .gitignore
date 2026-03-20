@@ -11,3 +11,9 @@ wheels/
 
 # Environment variables
 .env
+
+# PDFs
+*.pdf
+
+# Output data
+output/
